@@ -82,6 +82,169 @@ def fly(env: ManagerBasedRLEnv, threshold: float, sensor_cfg: SceneEntityCfg) ->
     return (~torch.any(is_contact, dim=-1)).float()
 
 
+def _command_active(env: ManagerBasedRLEnv, command_name: str, threshold: float) -> torch.Tensor:
+    command = env.command_manager.get_command(command_name)
+    return (torch.norm(command[:, :2], dim=1) + torch.abs(command[:, 2])) > threshold
+
+
+def _terrain_mode_mask(env: ManagerBasedRLEnv, terrain_mode: str) -> torch.Tensor:
+    terrain_mode = terrain_mode.lower()
+    mask_up, mask_down, _, _ = _resolve_stair_terrain_masks(env)
+    if terrain_mode in ("all", "any"):
+        return torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
+    if terrain_mode in ("up", "up_stairs", "upstairs"):
+        return mask_up
+    if terrain_mode in ("down", "down_stairs", "downstairs"):
+        return mask_down
+    if terrain_mode == "stairs":
+        return mask_up | mask_down
+    if terrain_mode == "flat":
+        return ~(mask_up | mask_down)
+    raise ValueError(f"Unsupported terrain_mode: {terrain_mode!r}.")
+
+
+def _contact_mask(contact_sensor: ContactSensor, body_ids: list[int], threshold: float) -> torch.Tensor:
+    if hasattr(contact_sensor.data, "net_forces_w_history"):
+        forces = contact_sensor.data.net_forces_w_history[:, :, body_ids, :].norm(dim=-1).max(dim=1)[0]
+    else:
+        forces = contact_sensor.data.net_forces_w[:, body_ids, :].norm(dim=-1)
+    return forces > threshold
+
+
+def feet_air_time_positive_biped(
+    env: ManagerBasedRLEnv,
+    command_name: str,
+    threshold: float,
+    sensor_cfg: SceneEntityCfg,
+    terrain_mode: str = "all",
+    max_single_support_time: float | None = None,
+) -> torch.Tensor:
+    """Reward biped single-support time, optionally gated by terrain type.
+
+    The default arguments preserve the IsaacLab velocity reward behavior.  Rough
+    stair tasks can scope the term to flat/up/down stairs and cap down-stair
+    single-support duration to avoid learning long toe-supported steps.
+    """
+    contact_sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
+    air_time = contact_sensor.data.current_air_time[:, sensor_cfg.body_ids]
+    contact_time = contact_sensor.data.current_contact_time[:, sensor_cfg.body_ids]
+    in_contact = contact_time > 0.0
+    in_mode_time = torch.where(in_contact, contact_time, air_time)
+    single_stance = torch.sum(in_contact.int(), dim=1) == 1
+    single_support_time = torch.min(torch.where(single_stance.unsqueeze(-1), in_mode_time, 0.0), dim=1)[0]
+    if max_single_support_time is not None:
+        single_support_time = torch.clamp(single_support_time, max=max_single_support_time)
+    reward = torch.clamp(single_support_time, max=threshold)
+    reward *= _command_active(env, command_name, threshold=0.1)
+    reward *= _terrain_mode_mask(env, terrain_mode)
+    return reward
+
+
+def down_stairs_single_support_time(
+    env: ManagerBasedRLEnv,
+    sensor_cfg: SceneEntityCfg,
+    contact_threshold: float = 1.0,
+    grace_time: float = 0.4,
+    time_scale: float = 0.06,
+    command_threshold: float = 0.1,
+    command_name: str = "base_velocity",
+) -> torch.Tensor:
+    """Penalize excessive single-support duration on down-stair terrain."""
+    if grace_time < 0.0:
+        raise ValueError(f"grace_time must be non-negative, got {grace_time}.")
+    if time_scale <= 0.0:
+        raise ValueError(f"time_scale must be positive, got {time_scale}.")
+
+    contact_sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
+    if hasattr(contact_sensor.data, "current_contact_time"):
+        contact_time = contact_sensor.data.current_contact_time[:, sensor_cfg.body_ids]
+        in_contact = contact_time > 0.0
+    else:
+        contact_time = torch.zeros((env.num_envs, len(sensor_cfg.body_ids)), device=env.device)
+        in_contact = _contact_mask(contact_sensor, sensor_cfg.body_ids, contact_threshold)
+
+    single_stance = torch.sum(in_contact.int(), dim=1) == 1
+    single_support_time = torch.max(torch.where(in_contact, contact_time, 0.0), dim=1)[0]
+    excess_time = torch.relu(single_support_time - grace_time)
+    penalty = torch.tanh(excess_time / time_scale)
+    penalty *= single_stance
+    penalty *= _terrain_mode_mask(env, "down_stairs")
+    penalty *= _command_active(env, command_name, command_threshold)
+    return penalty
+
+
+def feet_stumble(env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg) -> torch.Tensor:
+    """Penalize feet hitting vertical obstacles with large horizontal contact force."""
+    contact_sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
+    if hasattr(contact_sensor.data, "net_forces_w"):
+        forces = contact_sensor.data.net_forces_w[:, sensor_cfg.body_ids, :]
+    else:
+        forces = contact_sensor.data.net_forces_w_history[:, :, sensor_cfg.body_ids, :].max(dim=1)[0]
+    horizontal_force = torch.norm(forces[:, :, :2], dim=-1)
+    vertical_force = torch.abs(forces[:, :, 2])
+    return torch.any(horizontal_force > 5.0 * vertical_force, dim=1).float()
+
+
+def foot_roll_penalty(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot", body_names=[".*ankle_roll.*"]),
+    sensor_cfg: SceneEntityCfg = SceneEntityCfg("contact_forces", body_names=[".*ankle_roll.*"]),
+    contact_threshold: float = 1.0,
+    roll_threshold: float = 0.05,
+    roll_scale: float = 0.1,
+    pitch_threshold: float = 0.05,
+    pitch_scale: float = 0.15,
+    cmd_y_sigma: float = 0.4,
+    require_command: bool = True,
+    only_down_stairs: bool = True,
+    max_contact_time: float | None = 0.2,
+    target_heel_first_pitch: float = 0.1,
+    command_name: str = "base_velocity",
+) -> torch.Tensor:
+    """Penalize sideways foot roll and guide early down-stair contact toward heel-first."""
+    if roll_scale <= 0.0 or pitch_scale <= 0.0 or cmd_y_sigma <= 0.0:
+        raise ValueError("roll_scale, pitch_scale, and cmd_y_sigma must be positive.")
+
+    asset: Articulation = env.scene[asset_cfg.name]
+    contact_sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
+    in_contact = _contact_mask(contact_sensor, sensor_cfg.body_ids, contact_threshold)
+    if max_contact_time is not None and hasattr(contact_sensor.data, "current_contact_time"):
+        contact_time = contact_sensor.data.current_contact_time[:, sensor_cfg.body_ids]
+        in_contact &= contact_time <= max_contact_time
+
+    feet_quat_w = asset.data.body_quat_w[:, asset_cfg.body_ids, :]
+    num_envs, num_feet, _ = feet_quat_w.shape
+    gravity_w = asset.data.GRAVITY_VEC_W
+    gravity_w = gravity_w.torch if hasattr(gravity_w, "torch") else gravity_w
+    if gravity_w.dim() == 1:
+        gravity_w = gravity_w.expand(num_envs * num_feet, -1)
+    else:
+        gravity_w = gravity_w[:, None, :].expand(num_envs, num_feet, 3).reshape(num_envs * num_feet, 3)
+    gravity_local = math_utils.quat_apply_inverse(feet_quat_w.reshape(-1, 4), gravity_w).reshape(
+        num_envs, num_feet, 3
+    )
+
+    gx = gravity_local[:, :, 0]
+    gy = gravity_local[:, :, 1]
+    roll_penalty = torch.tanh(torch.relu(torch.abs(gy) - roll_threshold) / roll_scale)
+    if target_heel_first_pitch > 0.0:
+        target_gx = -torch.sin(torch.full_like(gx, target_heel_first_pitch))
+        pitch_error = torch.abs(gx - target_gx)
+        pitch_penalty = torch.tanh(torch.relu(pitch_error - pitch_threshold) / pitch_scale)
+    else:
+        pitch_penalty = torch.zeros_like(gx)
+
+    penalty = torch.where(in_contact, roll_penalty + pitch_penalty, torch.zeros_like(roll_penalty))
+    if only_down_stairs:
+        penalty *= _terrain_mode_mask(env, "down_stairs").unsqueeze(-1)
+
+    command = env.command_manager.get_command(command_name)
+    penalty = penalty.sum(dim=-1) * torch.exp(-torch.abs(command[:, 1]) / cmd_y_sigma)
+    if require_command:
+        penalty *= _command_active(env, command_name, threshold=0.1)
+    return penalty
+
+
 def link_orientation(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")) -> torch.Tensor:
     """Penalize non-flat link orientation using L2 squared kernel."""
     # extract the used quantities (to enable type-hinting)
@@ -185,6 +348,35 @@ def _resolve_stair_terrain_masks(
     if len(down_ids) > 0:
         mask_down = (terrain_types_idx.unsqueeze(-1) == down_ids).any(dim=-1)
     return mask_up, mask_down, names, sub_idx_per_env
+
+
+def volume_points_penetration(
+    env: ManagerBasedRLEnv,
+    sensor_cfg: SceneEntityCfg,
+    tolerance: float = 0.0,
+    normal_penalty_scale: float = 1.0,
+    transition_penalty_scale: float = 1.0,
+) -> torch.Tensor:
+    """Penalize volume-point penetration into inflated virtual obstacles."""
+    from legged_lab.sensors.volume_points.volume_points import VolumePoints
+
+    volume_sensor: VolumePoints = env.scene.sensors[sensor_cfg.name]
+    penetration = volume_sensor.data.penetration_offset.flatten(1, 2)
+    penetration_depth = torch.norm(penetration, dim=-1)
+    in_obstacle = (penetration_depth > tolerance).float()
+    points_vel_norm = torch.norm(volume_sensor.data.points_vel_w.flatten(1, 2), dim=-1)
+    weighted_penetration = normal_penalty_scale * in_obstacle * (points_vel_norm + 1.0e-6) * penetration_depth
+
+    transition_penetration = volume_sensor.data.transition_penetration_offset.flatten(1, 2)
+    transition_penetration_depth = torch.norm(transition_penetration, dim=-1)
+    in_transition = (transition_penetration_depth > tolerance).float()
+    weighted_penetration += (
+        (transition_penalty_scale - normal_penalty_scale)
+        * in_transition
+        * (points_vel_norm + 1.0e-6)
+        * transition_penetration_depth
+    )
+    return torch.sum(weighted_penetration, dim=-1)
 
 
 def volume_points_penetration_feet(

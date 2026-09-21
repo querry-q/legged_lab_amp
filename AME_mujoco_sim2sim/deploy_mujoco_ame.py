@@ -138,6 +138,7 @@ class TerrainScanner:
         scan_size: tuple[float, float],
         position_offset: tuple[float, float, float],
         height_offset: float,
+        mirror_y: bool = False,
     ) -> None:
         self.body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, body_name)
         if self.body_id < 0:
@@ -147,6 +148,7 @@ class TerrainScanner:
         self.scan_size = scan_size
         self.position_offset = position_offset
         self.height_offset = height_offset
+        self.mirror_y = mirror_y
         self.num_x = round(scan_size[0] / resolution) + 1
         self.num_y = round(scan_size[1] / resolution) + 1
 
@@ -244,6 +246,9 @@ class TerrainScanner:
         # This is the same protection and per-term clip used by height_scan_xyz.
         observation = np.nan_to_num(observation, nan=0.0, posinf=1.0, neginf=-1.0)
         observation = np.clip(observation, -1.0, 1.0)
+        if self.mirror_y:
+            observation = observation[::-1, :, :].copy()
+            observation[..., 1] *= -1.0
         self.world_hits = world_hits.reshape(-1, 3)
         return observation.reshape(-1)
 
@@ -628,6 +633,7 @@ def main() -> None:
         scan_size=scan_size,
         position_offset=scan_position_offset,
         height_offset=float(config["height_scan_height_offset"]),
+        mirror_y=bool(config.get("height_scan_mirror_y", False)),
     )
     if (scanner.num_x, scanner.num_y, 3) != (11, 11, 3):
         raise ValueError(

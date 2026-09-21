@@ -61,6 +61,7 @@ from legged_lab.tasks.locomotion.deepmimic.mdp import *  # noqa: F401, F403
 # (commands/velocity_command.py) pulls isaaclab.markers/pxr and must not be imported before
 # SimulationApp starts. Its cfg references it lazily via a string class_type path.
 from .commands import *  # noqa: F401, F403
+from .curriculums import *  # noqa: F401, F403
 from .events import *  # noqa: F401, F403
 from .observations import *  # noqa: F401, F403
 from .rewards import *  # noqa: F401, F403

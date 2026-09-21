@@ -110,6 +110,7 @@ class AmpSceneCfg(InteractiveSceneCfg):
     # g1_amp_rough_env_cfg / g1_amp_flat_env_cfg.
     height_scanner: RayCasterCfg = None
     foot_volume_points: VolumePointsCfg = None
+    knee_volume_points: VolumePointsCfg = None
     # lights
     sky_light = AssetBaseCfg(
         prim_path="/World/skyLight",
@@ -523,6 +524,8 @@ class LocomotionAmpEnvCfg(ManagerBasedAmpEnvCfg):
             self.scene.height_scanner.update_period = self.decimation * self.sim.dt
         if getattr(self.scene, "foot_volume_points", None) is not None:
             self.scene.foot_volume_points.update_period = self.decimation * self.sim.dt
+        if getattr(self.scene, "knee_volume_points", None) is not None:
+            self.scene.knee_volume_points.update_period = self.decimation * self.sim.dt
 
         # check if terrain levels curriculum is enabled - if so, enable curriculum for the
         # terrain generator (increasing difficulty). Mirrors the official velocity example.

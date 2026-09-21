@@ -36,8 +36,13 @@ class MotionDataTerm(ManagerTermBase):
         self._load_motion_data()
 
     def _load_motion_data(self):
-        # list the motion data files in the directory
-        motion_files = [f for f in os.listdir(self.cfg.motion_data_dir) if f.endswith(".pkl")]
+        # List motion data files below the configured root.  Keys in ``motion_data_weights`` may be
+        # plain stems from the root directory or relative paths without the ``.pkl`` suffix.
+        motion_files = []
+        for root, _, files in os.walk(self.cfg.motion_data_dir):
+            for file_name in files:
+                if file_name.endswith(".pkl"):
+                    motion_files.append(os.path.relpath(os.path.join(root, file_name), self.cfg.motion_data_dir))
         if not motion_files:
             raise ValueError(f"No motion data files with .pkl extension found in {self.cfg.motion_data_dir}.")
 

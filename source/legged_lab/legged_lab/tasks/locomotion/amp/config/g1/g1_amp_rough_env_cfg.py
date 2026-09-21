@@ -26,7 +26,7 @@ from legged_lab.tasks.locomotion.amp.ame_cfg import (
     G1_AME_SCAN_RESOLUTION,
     G1_AME_SCAN_SIZE,
 )
-from legged_lab.tasks.locomotion.amp.amp_env_cfg import LocomotionAmpEnvCfg
+from legged_lab.tasks.locomotion.amp.amp_env_cfg import CurriculumCfg, LocomotionAmpEnvCfg
 from legged_lab.terrains.config.rough import ROUGH_PERLIN_TERRAINS_CFG  # isort: skip
 
 # The order must align with the retarget config file scripts/tools/retarget/config/g1_29dof.yaml
@@ -56,6 +56,14 @@ class G1AmpRewards:
 
     # -- penalties
     flat_orientation_l2 = RewTerm(func=mdp.flat_orientation_l2, weight=-3.0)
+    feet_orientation_l2 = RewTerm(
+        func=mdp.feet_orientation_l2,
+        weight=-2.0,
+        params={
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_ankle_roll_link"),
+            "asset_cfg": SceneEntityCfg("robot", body_names=".*_ankle_roll_link"),
+        },
+    )
     base_height = RewTerm(func=mdp.base_height_l2, weight=-10.0, params={"target_height": 0.78})
     # The waist sits between pelvis and torso_link, so torso_link directly captures a bent upper body.
     pelvis_orientation_l2 = RewTerm(
@@ -164,11 +172,44 @@ class G1AmpRewards:
 
     feet_air_time = RewTerm(
         func=mdp.feet_air_time_positive_biped,
-        weight=0.75,
+        weight=0.15,
         params={
             "command_name": "base_velocity",
             "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_ankle_roll_link"),
             "threshold": 0.4,
+            "terrain_mode": "flat",
+        },
+    )
+    feet_air_time_up_stairs = RewTerm(
+        func=mdp.feet_air_time_positive_biped,
+        weight=0.15,
+        params={
+            "command_name": "base_velocity",
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_ankle_roll_link"),
+            "threshold": 0.4,
+            "terrain_mode": "up_stairs",
+        },
+    )
+    feet_air_time_down_stairs = RewTerm(
+        func=mdp.feet_air_time_positive_biped,
+        weight=0.15,
+        params={
+            "command_name": "base_velocity",
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_ankle_roll_link"),
+            "threshold": 0.4,
+            "terrain_mode": "down_stairs",
+            "max_single_support_time": 0.4,
+        },
+    )
+    down_stairs_single_support_time = RewTerm(
+        func=mdp.down_stairs_single_support_time,
+        weight=-0.3,
+        params={
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_ankle_roll_link"),
+            "contact_threshold": 1.0,
+            "grace_time": 0.4,
+            "time_scale": 0.06,
+            "command_threshold": 0.1,
         },
     )
     feet_slide = RewTerm(
@@ -179,28 +220,61 @@ class G1AmpRewards:
             "asset_cfg": SceneEntityCfg("robot", body_names=".*_ankle_roll_link"),
         },
     )
-    #pengzhang
-    # foot_stair_intrusion = RewTerm(
-    #     func=mdp.volume_points_penetration_feet,
-    #     weight=-1.0,
-    #     params={
-    #         "sensor_cfg": SceneEntityCfg("foot_volume_points"),
-    #         "tolerance": 0.0,
-    #         "normal_penalty_scale": 1.0,
-    #         "transition_penalty_scale": 2.0,
-    #         "enable_terrain_foot_weights": True,
-    #         "stairs_weight_min": 0.2,
-    #         "stairs_weight_max": 1.0,
-    #         "heel_weight_scale": 1.0,
-    #     },
-    # )
+    # Inflated stair-edge penetration penalty.
+    volume_points_penetration_feet = RewTerm(
+        func=mdp.volume_points_penetration_feet,
+        weight=-1.0,
+        params={
+            "sensor_cfg": SceneEntityCfg("foot_volume_points"),
+            "tolerance": 0.0,
+            "normal_penalty_scale": 1.0,
+            "transition_penalty_scale": 2.0,
+            "enable_terrain_foot_weights": True,
+            "stairs_weight_min": 0.2,
+            "stairs_weight_max": 1.0,
+            "heel_weight_scale": 1.0,
+        },
+    )
+    volume_points_penetration_knee = RewTerm(
+        func=mdp.volume_points_penetration,
+        weight=-1.0,
+        params={
+            "sensor_cfg": SceneEntityCfg("knee_volume_points"),
+            "tolerance": 0.0,
+            "normal_penalty_scale": 1.0,
+            "transition_penalty_scale": 2.0,
+        },
+    )
+    feet_stumble = RewTerm(
+        func=mdp.feet_stumble,
+        weight=-1.0,
+        params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_ankle_roll_link")},
+    )
+    foot_roll = RewTerm(
+        func=mdp.foot_roll_penalty,
+        weight=-1.0,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=".*_ankle_roll_link"),
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_ankle_roll_link"),
+            "contact_threshold": 1.0,
+            "roll_threshold": 0.05,
+            "roll_scale": 0.1,
+            "pitch_threshold": 0.05,
+            "pitch_scale": 0.15,
+            "cmd_y_sigma": 0.4,
+            "require_command": True,
+            "only_down_stairs": True,
+            "max_contact_time": 0.20,
+            "target_heel_first_pitch": 0.10,
+        },
+    )
 
     # Soft collision penalty for arm links (wrists/elbows). Previously these were in the
     # base_contact termination, which forced the policy into weird arm postures to avoid ever
     # touching them (any contact => is_terminated => -200). Relaxed here to a per-step penalty
     # that discourages, but does not forbid, arm self/ground contact. Counts the number of arm
     # bodies whose net contact force exceeds the threshold (force magnitude ignored).
-    undesired_arm_contacts = RewTerm(
+    undesired_contacts = RewTerm(
         func=mdp.undesired_contacts,
         weight=-1.0,
         params={
@@ -210,6 +284,68 @@ class G1AmpRewards:
     )
 
     termination_penalty = RewTerm(func=mdp.is_terminated, weight=-200.0)
+
+
+@configclass
+class G1AmpRoughCurriculumCfg(CurriculumCfg):
+    """Curriculum terms for the G1 AMP rough task."""
+
+    terrain_levels = CurrTerm(func=mdp.terrain_levels_vel)
+    volume_points_penetration_feet_weight = CurrTerm(
+        func=mdp.modify_rewards_weight,
+        params={
+            "term_name": "volume_points_penetration_feet",
+            "init_weight": -1.0,
+            "final_weight": -5.0,
+            "lin_vel_threshold": (0.7, 0.9),
+            "ang_vel_threshold": (0.0, 0.0),
+            "step_size": 0.03,
+        },
+    )
+    volume_points_penetration_knee_weight = CurrTerm(
+        func=mdp.modify_rewards_weight,
+        params={
+            "term_name": "volume_points_penetration_knee",
+            "init_weight": -1.0,
+            "final_weight": -5.0,
+            "lin_vel_threshold": (0.7, 0.9),
+            "ang_vel_threshold": (0.0, 0.0),
+            "step_size": 0.03,
+        },
+    )
+    feet_stumble_weight = CurrTerm(
+        func=mdp.modify_rewards_weight,
+        params={
+            "term_name": "feet_stumble",
+            "init_weight": -1.0,
+            "final_weight": -10.0,
+            "lin_vel_threshold": (0.7, 0.9),
+            "ang_vel_threshold": (0.0, 0.0),
+            "step_size": 0.03,
+        },
+    )
+    undesired_contacts_weight = CurrTerm(
+        func=mdp.modify_rewards_weight,
+        params={
+            "term_name": "undesired_contacts",
+            "init_weight": -1.0,
+            "final_weight": -10.0,
+            "lin_vel_threshold": (0.7, 0.9),
+            "ang_vel_threshold": (0.0, 0.0),
+            "step_size": 0.03,
+        },
+    )
+    foot_roll_weight = CurrTerm(
+        func=mdp.modify_rewards_weight,
+        params={
+            "term_name": "foot_roll",
+            "init_weight": -1.0,
+            "final_weight": -3.0,
+            "lin_vel_threshold": (0.7, 0.9),
+            "ang_vel_threshold": (0.0, 0.0),
+            "step_size": 0.03,
+        },
+    )
 
 
 @configclass
@@ -230,6 +366,7 @@ class G1AmpRoughEnvCfg(LocomotionAmpEnvCfg):
     """
 
     rewards: G1AmpRewards = G1AmpRewards()
+    curriculum: G1AmpRoughCurriculumCfg = G1AmpRoughCurriculumCfg()
 
     def __post_init__(self):
         super().__post_init__()
@@ -286,6 +423,21 @@ class G1AmpRoughEnvCfg(LocomotionAmpEnvCfg):
             ),
             debug_vis=True,
         )
+        self.scene.knee_volume_points = VolumePointsCfg(
+            prim_path="{ENV_REGEX_NS}/Robot/.*_knee_link",
+            points_generator=Grid3dPointsGeneratorCfg(
+                x_min=-0.03,
+                x_max=0.04,
+                x_num=8,
+                y_min=-0.03,
+                y_max=0.03,
+                y_num=7,
+                z_min=-0.3,
+                z_max=0.0,
+                z_num=31,
+            ),
+            debug_vis=True,
+        )
         # The terrain map goes into policy + critic only; the discriminator never receives
         # terrain data. Its representation is selected in amecfg.py for both groups.
         height_scan_func = mdp.height_scan_xyz if G1_ROUGH_HEIGHT_SCAN_MODE == "xyz" else mdp.height_scan
@@ -308,38 +460,39 @@ class G1AmpRoughEnvCfg(LocomotionAmpEnvCfg):
         # ------------------------------------------------------
         # Curriculum — terrain difficulty progression
         # ------------------------------------------------------
-        self.curriculum.terrain_levels = CurrTerm(func=mdp.terrain_levels_vel)
         # The base __post_init__ toggles terrain_generator.curriculum from terrain_levels,
-        # but it ran before we set terrain_levels above (super().__post_init__ runs first),
-        # so enable it explicitly here now that the curriculum term exists.
+        # but it ran before the rough terrain generator was assigned (super().__post_init__
+        # runs first), so enable it explicitly here now that the generator exists.
         self.scene.terrain.terrain_generator.curriculum = True
 
         # ------------------------------------------------------
         # motion data
         # ------------------------------------------------------
         self.motion_data.motion_dataset.motion_data_dir = os.path.join(
-            LEGGED_LAB_ROOT_DIR, "data", "MotionData", "g1_29dof", "amp", "walk_and_run"
+            LEGGED_LAB_ROOT_DIR, "data", "MotionData", "g1_29dof", "amp"
         )
-        # Pure-walking dataset: all C-series run clips are excluded so the discriminator only
-        # ever rewards walking kinematics. MotionDataManager loads ONLY the files listed here
-        # (extra .pkl files in the directory are ignored), so no data files need to be moved.
+        # Pure-walking dataset plus stair clips. MotionDataManager loads ONLY the files listed
+        # here, so extra .pkl files in these directories are ignored.
         self.motion_data.motion_dataset.motion_data_weights = {
-            "B10_-__Walk_turn_left_45_stageii": 1.0,
-            "B11_-__Walk_turn_left_135_stageii": 1.0,
-            "B13_-__Walk_turn_right_90_stageii": 1.0,
-            "B14_-__Walk_turn_right_45_t2_stageii": 1.0,
-            "B15_-__Walk_turn_around_stageii": 1.0,
-            "B22_-__side_step_left_stageii": 1.0,
-            "B23_-__side_step_right_stageii": 1.0,
-            "B4_-_Stand_to_Walk_backwards_stageii": 1.0,
-            "B9_-__Walk_turn_left_90_stageii": 1.0,
-            "Walk_B10_-_Walk_turn_left_45_stageii": 1.0,
-            "Walk_B13_-_Walk_turn_right_45_stageii": 1.0,
-            "Walk_B15_-_Walk_turn_around_stageii": 1.0,
-            "Walk_B16_-_Walk_turn_change_stageii": 1.0,
-            "Walk_B22_-_Side_step_left_stageii": 1.0,
-            "Walk_B23_-_Side_step_right_stageii": 1.0,
-            "Walk_B4_-_Stand_to_Walk_Back_stageii": 1.0,
+            "walk_and_run/B10_-__Walk_turn_left_45_stageii": 1.0,
+            "walk_and_run/B11_-__Walk_turn_left_135_stageii": 1.0,
+            "walk_and_run/B13_-__Walk_turn_right_90_stageii": 1.0,
+            "walk_and_run/B14_-__Walk_turn_right_45_t2_stageii": 1.0,
+            "walk_and_run/B15_-__Walk_turn_around_stageii": 1.0,
+            "walk_and_run/B22_-__side_step_left_stageii": 1.0,
+            "walk_and_run/B23_-__side_step_right_stageii": 1.0,
+            "walk_and_run/B4_-_Stand_to_Walk_backwards_stageii": 1.0,
+            "walk_and_run/B9_-__Walk_turn_left_90_stageii": 1.0,
+            "walk_and_run/Walk_B10_-_Walk_turn_left_45_stageii": 1.0,
+            "walk_and_run/Walk_B13_-_Walk_turn_right_45_stageii": 1.0,
+            "walk_and_run/Walk_B15_-_Walk_turn_around_stageii": 1.0,
+            "walk_and_run/Walk_B16_-_Walk_turn_change_stageii": 1.0,
+            "walk_and_run/Walk_B22_-_Side_step_left_stageii": 1.0,
+            "walk_and_run/Walk_B23_-_Side_step_right_stageii": 1.0,
+            "walk_and_run/Walk_B4_-_Stand_to_Walk_Back_stageii": 1.0,
+            "cmu36/36_01_stageii": 1.0,
+            "cmu36/36_11_stageii": 1.0,
+            "cmu114/CMU114_gmr_pkl114_09_stageii": 1.0,
         }
 
         # ------------------------------------------------------
@@ -382,7 +535,7 @@ class G1AmpRoughEnvCfg(LocomotionAmpEnvCfg):
         self.events.register_virtual_obstacles = EventTerm(
             func=mdp.register_virtual_obstacle_to_sensor,
             mode="startup",
-            params={"sensor_cfgs": SceneEntityCfg("foot_volume_points")},
+            params={"sensor_cfgs": [SceneEntityCfg("foot_volume_points"), SceneEntityCfg("knee_volume_points")]},
         )
         # align_xy_to_origin=True: drop the reference motion's absolute xy so the robot
         # spawns at the sub-terrain origin, whose env_origins.z is the known ground height
@@ -463,7 +616,9 @@ class G1AmpRoughEnvCfg_PLAY(G1AmpRoughEnvCfg):
             # self.scene.terrain.terrain_generator.sub_terrains["random_rough"].proportion = 0.0
             # self.scene.terrain.terrain_generator.sub_terrains["hf_pyramid_slope"].proportion = 0.0
             # self.scene.terrain.terrain_generator.sub_terrains["hf_pyramid_slope_inv"].proportion = 0.0
-            
+
+        # height scanner动态漂移   
+        # self.scene.height_scanner.drift_range = (-0.05, 0.05)
 
         self.commands.base_velocity.ranges.lin_vel_x = (0.5, 0.5)
         self.commands.base_velocity.ranges.lin_vel_y = (-0.0, 0.0)

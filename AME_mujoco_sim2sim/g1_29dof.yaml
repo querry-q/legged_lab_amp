@@ -27,16 +27,23 @@ clip_actions: 100.0
 action_ema_alpha: 1.0
 
 height_scan_body: torso_link
-height_scan_resolution: 0.04
-height_scan_size: [0.4, 0.4]
-height_scan_position_offset: [0.2, 0.0, 20.0]
+# height_scan_resolution: 0.04
+# height_scan_size: [0.4, 0.4]
+# height_scan_position_offset: [0.2, 0.0, 20.0]
+
+height_scan_resolution: 0.08
+height_scan_size: [0.8, 0.8]
+height_scan_position_offset: [0.4, 0.0, 20.0]
+# Match IsaacLab RayCaster map handedness for the AME xyz terrain encoder.
+height_scan_mirror_y: true
+
 height_scan_height_offset: 0.5
 height_scan_frequency: 50.0
 
 initial_base_position: [0.0, 0.0, 0.8]
 command: [1.0, 0.0, 0.0]
 gamepad_deadzone: 0.15
-gamepad_command_gains: [0.7, 0.6, 1.0]
+gamepad_command_gains: [1.0, 0.6, 1.0]
 print_interval: 50
 
 # Isaac Lab articulation joint order. This must match the policy action and
