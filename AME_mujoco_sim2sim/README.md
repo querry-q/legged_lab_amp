@@ -1,5 +1,24 @@
 # G1 AMP MuJoCo sim2sim
 
+## G1 Mode 15
+
+The default `g1_29dof.yaml` and the Isaac Lab G1 AMP tasks use the 29-DoF
+Mode 15 robot with rubber hands. The source is Unitree's
+[`g1_29dof_mode_15.urdf`](unitree_model/G1/29dof/g1_29dof_mode_15.urdf)
+and its adjacent meshes. The legacy 60x40 and BeyondMimic presets still
+use their original revision 1.0 asset.
+
+The Isaac Lab USD was generated with a floating base, merged fixed joints,
+convex hull collision meshes and self-collision enabled. The actuator
+configuration in `assets/unitree.py` supplies the PD gains and Mode 15
+effort and velocity limits. The URDF has no pelvis collider, so AMP uses
+torso contact and terrain-relative base height to detect falls.
+
+The MuJoCo XML uses the same URDF with its floating joint enabled and
+fixed links merged. It retains the AMP scene, motor controls, joint
+damping, armature and friction. MuJoCo enforces joint effort limits.
+The Isaac Lab velocity caps are not hard speed limits in MuJoCo.
+
 This directory deploys the current repository task
 `LeggedLab-Isaac-AMP-Rough-G1-Play-v0` in MuJoCo.
 

@@ -29,7 +29,7 @@ def feet_orientation_l2(
 
     num_feet = len(sensor_cfg.body_ids)
 
-    feet_quat = asset.data.body_quat_w[:, sensor_cfg.body_ids, :]  # shape: (N, M, 4)
+    feet_quat = asset.data.body_quat_w[:, asset_cfg.body_ids, :]  # shape: (N, M, 4)
     gravity_vec_w = asset.data.GRAVITY_VEC_W.torch
     feet_proj_g = math_utils.quat_apply_inverse(
         feet_quat, gravity_vec_w.unsqueeze(1).expand(-1, num_feet, -1)  # shape: (N, M, 3)
@@ -51,14 +51,42 @@ def stand_still_joint_deviation_l1(
     return mdp.joint_deviation_l1(env, asset_cfg) * (torch.norm(command[:, :2], dim=1) < command_threshold)
 
 
+def _flat_stop_scale(env: ManagerBasedRLEnv, command_name: str, speed: float) -> tuple[torch.Tensor, torch.Tensor]:
+    """Ramp in quiet-standing penalties as the robot finishes braking."""
+    if speed <= 0.0:
+        raise ValueError("Stop settling speed must be positive.")
+    term = env.command_manager.get_term(command_name)
+    planar_speed = torch.linalg.vector_norm(term.robot.data.root_lin_vel_b[:, :2], dim=1)
+    return (1.0 - planar_speed / speed).clamp(0.0, 1.0), term.flat_envs
+
+
 def stand_still(
-    env: ManagerBasedRLEnv, command_name: str = "base_velocity", asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")
+    env: ManagerBasedRLEnv,
+    command_name: str = "base_velocity",
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    flat_settling_speed: float | None = None,
 ) -> torch.Tensor:
     asset: Articulation = env.scene[asset_cfg.name]
-
     reward = torch.sum(torch.abs(asset.data.joint_pos - asset.data.default_joint_pos), dim=1)
     cmd_norm = torch.norm(env.command_manager.get_command(command_name), dim=1)
+    if flat_settling_speed is not None:
+        settled, flat = _flat_stop_scale(env, command_name, flat_settling_speed)
+        reward = torch.where(flat, reward * settled, reward)
     return reward * (cmd_norm < 0.1)
+
+
+def settled_joint_vel_l2(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg,
+    flat_settling_speed: float,
+    command_name: str = "base_velocity",
+    command_threshold: float = 0.1,
+) -> torch.Tensor:
+    """Penalize residual joint motion after stopping on a flat tile."""
+    settled, flat = _flat_stop_scale(env, command_name, flat_settling_speed)
+    stopped = torch.linalg.vector_norm(env.command_manager.get_command(command_name), dim=1) < command_threshold
+    velocity = env.scene[asset_cfg.name].data.joint_vel[:, asset_cfg.joint_ids]
+    return velocity.square().sum(dim=1) * settled * (flat & stopped)
 
 
 def feet_contact_without_command(

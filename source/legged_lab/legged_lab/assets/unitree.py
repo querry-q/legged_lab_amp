@@ -72,9 +72,10 @@ UNITREE_GO2_CFG = UnitreeArticulationCfg(
 )
 
 
+# Default angles follow Robojudo G1OpenWbtDoF. Effort and velocity limits follow g1_29dof_mode_15.urdf.
 UNITREE_G1_29DOF_CFG = UnitreeArticulationCfg(
     spawn=sim_utils.UsdFileCfg(
-        usd_path=f"{LEGGED_LAB_ROOT_DIR}/data/Robots/Unitree/g1_29dof/usd/g1_29dof_rev_1_0/g1_29dof_rev_1_0.usd",
+        usd_path=f"{LEGGED_LAB_ROOT_DIR}/data/Robots/Unitree/g1_29dof/usd/g1_29dof_mode_15/g1_29dof_mode_15.usd",
         activate_contact_sensors=True,
         rigid_props=sim_utils.RigidBodyPropertiesCfg(
             disable_gravity=False,
@@ -96,20 +97,17 @@ UNITREE_G1_29DOF_CFG = UnitreeArticulationCfg(
             "right_hip_pitch_joint": -0.1,
             ".*_knee_joint": 0.3,
             ".*_ankle_pitch_joint": -0.2,
-            ".*_shoulder_pitch_joint": 0.3,
-            "left_shoulder_roll_joint": 0.25,
-            "right_shoulder_roll_joint": -0.25,
-            ".*_elbow_joint": 0.97,
-            "left_wrist_roll_joint": 0.15,
-            "right_wrist_roll_joint": -0.15,
+            "left_shoulder_roll_joint": 0.2,
+            "right_shoulder_roll_joint": -0.2,
+            ".*_elbow_joint": 1.0,
         },
         joint_vel={".*": 0.0},
     ),
     actuators={
         "N7520-14.3": ImplicitActuatorCfg(
             joint_names_expr=[".*_hip_pitch_.*", ".*_hip_yaw_.*", "waist_yaw_joint"],
-            effort_limit_sim=88,
-            velocity_limit_sim=32.0,
+            effort_limit_sim={".*_hip_pitch_.*": 139.0, ".*_hip_yaw_.*": 88.0, "waist_yaw_joint": 88.0},
+            velocity_limit_sim={".*_hip_pitch_.*": 20.0, ".*_hip_yaw_.*": 32.0, "waist_yaw_joint": 32.0},
             stiffness={
                 ".*_hip_.*": 100.0,
                 "waist_yaw_joint": 200.0,
@@ -143,8 +141,20 @@ UNITREE_G1_29DOF_CFG = UnitreeArticulationCfg(
                 "waist_roll_joint",
                 "waist_pitch_joint",
             ],
-            effort_limit_sim=25,
-            velocity_limit_sim=37,
+            effort_limit_sim={
+                ".*_shoulder_.*": 25.0,
+                ".*_elbow_.*": 25.0,
+                ".*_wrist_roll.*": 25.0,
+                ".*_ankle_.*": 35.0,
+                "waist_.*_joint": 35.0,
+            },
+            velocity_limit_sim={
+                ".*_shoulder_.*": 37.0,
+                ".*_elbow_.*": 37.0,
+                ".*_wrist_roll.*": 37.0,
+                ".*_ankle_.*": 30.0,
+                "waist_.*_joint": 30.0,
+            },
             stiffness=40.0,
             damping={
                 ".*_shoulder_.*": 1.0,
@@ -157,8 +167,8 @@ UNITREE_G1_29DOF_CFG = UnitreeArticulationCfg(
         ),
         "W4010-25": ImplicitActuatorCfg(
             joint_names_expr=[".*_wrist_pitch.*", ".*_wrist_yaw.*"],
-            effort_limit_sim=5,
-            velocity_limit_sim=22,
+            effort_limit_sim=13.4,
+            velocity_limit_sim=27,
             stiffness=40.0,
             damping=1.0,
             armature=0.01,

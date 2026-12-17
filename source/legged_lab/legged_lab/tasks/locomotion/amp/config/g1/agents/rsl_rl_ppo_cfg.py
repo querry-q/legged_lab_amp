@@ -89,7 +89,7 @@ class G1AmpRoughPPORunnerCfg(RslRlOnPolicyRunnerCfg):
             disc_linear_weight_decay=1.0e-1,  # tuned (was 1e-2)
             disc_learning_rate=1.0e-5,        # tuned (was 1e-4)
             disc_max_grad_norm=1.0,
-            disc_update_interval=10,          # rough: slow the disc (was 5). flat overrides back to 5.
+            disc_update_interval=10,
             amp_discriminator=RslRlAmpCfg.AMPDiscriminatorCfg(
                 hidden_dims=[1024, 512],
                 activation="elu",
@@ -127,9 +127,9 @@ class G1AmpFlatPPORunnerCfg(G1AmpRoughPPORunnerCfg):
             obs_normalization=False,
         )
 
-        # flat keeps disc_update_interval=5: the discriminator does not over-saturate on flat
-        # (success_rate converges to ~1.0), so no need to slow it. The rough base sets 10; revert
-        # it here so flat behavior is unchanged.
+        # Limit exploration during the transition from flat ground to mixed terrain.
+        self.algorithm.entropy_coef = 0.001
+        self.algorithm.learning_rate = 1.0e-4
         self.algorithm.amp_cfg.disc_update_interval = 12
         self.algorithm.amp_cfg.amp_discriminator.task_style_lerp = 0.6
         self.algorithm.amp_cfg.amp_discriminator.style_reward_scale = 1.5

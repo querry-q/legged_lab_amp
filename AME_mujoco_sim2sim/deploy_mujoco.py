@@ -66,17 +66,14 @@ POLICY_JOINT_ORDER = [
     "right_wrist_yaw_joint",      # 28
 ]
 
-# Default joint angles in POLICY_JOINT_ORDER, from G1_CFG.init_state.joint_pos.
-# These are the regex patterns used in unitree.py line 155-167.
+# Robojudo G1OpenWbtDoF defaults in policy order.
 _DEFAULT_JOINT_PATTERNS = {
-    ".*_hip_pitch_joint": -0.20,
-    ".*_knee_joint": 0.42,
-    ".*_ankle_pitch_joint": -0.23,
-    ".*_elbow_joint": 0.87,
-    "left_shoulder_roll_joint": 0.18,
-    "left_shoulder_pitch_joint": 0.35,
-    "right_shoulder_roll_joint": -0.18,
-    "right_shoulder_pitch_joint": 0.35,
+    ".*_hip_pitch_joint": -0.1,
+    ".*_knee_joint": 0.3,
+    ".*_ankle_pitch_joint": -0.2,
+    ".*_elbow_joint": 1.0,
+    "left_shoulder_roll_joint": 0.2,
+    "right_shoulder_roll_joint": -0.2,
 }
 
 def _resolve_default(name):
@@ -102,7 +99,7 @@ _G1_PD_GROUPS = {
                      ".*_hip_pitch_joint": 5, ".*_knee_joint": 5,
                      ".*waist.*": 5},
         "effort": {".*_hip_yaw_joint": 88, ".*_hip_roll_joint": 139,
-                    ".*_hip_pitch_joint": 88, ".*_knee_joint": 139,
+                    ".*_hip_pitch_joint": 139, ".*_knee_joint": 139,
                     "waist_yaw_joint": 88, "waist_roll_joint": 35,
                     "waist_pitch_joint": 35},
     },
@@ -124,7 +121,7 @@ _G1_PD_GROUPS = {
     "wrist": {
         "stiffness": {".*_wrist_yaw_joint": 40, ".*_wrist_roll_joint": 40, ".*_wrist_pitch_joint": 40},
         "damping": {".*_wrist_yaw_joint": 2, ".*_wrist_roll_joint": 2, ".*_wrist_pitch_joint": 2},
-        "effort": {".*_wrist_yaw_joint": 5, ".*_wrist_roll_joint": 25, ".*_wrist_pitch_joint": 5},
+        "effort": {".*_wrist_yaw_joint": 13.4, ".*_wrist_roll_joint": 25, ".*_wrist_pitch_joint": 13.4},
     },
 }
 
@@ -632,6 +629,15 @@ def main():
             _cfg_get_compat(cfg, "torque_limit", ["effort_limits"], required=True),
             dtype=np.float32,
         )
+
+        # g1_29dof.yaml stores all three arrays in policy order. Legacy torque_limit uses XML order.
+        if "torque_limit" not in cfg:
+            if sorted(policy_to_mujoco) != list(range(num_mujoco_joints)):
+                raise ValueError("Expected a one-to-one mapping between policy and MuJoCo joints")
+            mujoco_to_policy = np.argsort(policy_to_mujoco)
+            kps = kps[mujoco_to_policy]
+            kds = kds[mujoco_to_policy]
+            torque_limit = torque_limit[mujoco_to_policy]
 
     if pd_scale != 1.0:
         kps *= pd_scale

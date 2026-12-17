@@ -13,7 +13,7 @@
 #   height_scan              1 x 11 x 11 = 121
 #   total                                  616
 
-xml_path: unitree_model/G1/29dof/g1_29dof_rev_1_0.xml
+xml_path: unitree_model/G1/29dof/g1_29dof_mode_15.xml
 
 simulation_duration: 600.0
 simulation_dt: 0.001
@@ -82,8 +82,8 @@ policy_joint_order:
 # UNITREE_G1_29DOF_CFG default joint positions in policy order.
 default_joint_angles:
   [-0.10, -0.10, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-   0.30, 0.30, 0.30, 0.30, -0.20, -0.20, 0.25, -0.25, 0.0,
-   0.0, 0.0, 0.0, 0.97, 0.97, 0.15, -0.15, 0.0, 0.0, 0.0, 0.0]
+   0.30, 0.30, 0.0, 0.0, -0.20, -0.20, 0.20, -0.20, 0.0,
+   0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
 # UNITREE_G1_29DOF_CFG implicit actuator parameters in policy order.
 stiffness:
@@ -96,7 +96,8 @@ damping:
    4, 4, 1, 1, 2, 2, 1, 1, 2,
    2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
 
+# G1 mode 15 URDF effort limits in policy order (N m).
 effort_limits:
-  [88, 88, 88, 139, 139, 25, 88, 88, 25,
-   139, 139, 25, 25, 25, 25, 25, 25, 25,
-   25, 25, 25, 25, 25, 25, 25, 5, 5, 5, 5]
+  [139, 139, 88, 139, 139, 35, 88, 88, 35,
+   139, 139, 25, 25, 35, 35, 25, 25, 35,
+   35, 25, 25, 25, 25, 25, 25, 13.4, 13.4, 13.4, 13.4]

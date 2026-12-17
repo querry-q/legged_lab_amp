@@ -15,6 +15,21 @@ if TYPE_CHECKING:
     from .commands_cfg import AmpVelocityCommandCfg
 
 
+def _flat_tile_mask(terrain) -> torch.Tensor:
+    """Identify flat tiles from explicit type IDs or Isaac Lab curriculum columns."""
+    generator = terrain.cfg.terrain_generator
+    names = list(generator.sub_terrains)
+    type_ids = getattr(terrain, "terrain_types_idx", None)
+    if type_ids is None:
+        if not generator.curriculum:
+            raise ValueError("Forward-stop training needs terrain type IDs or curriculum columns.")
+        columns = terrain.terrain_types
+        weights = columns.new_tensor([tile.proportion for tile in generator.sub_terrains.values()], dtype=torch.float)
+        boundaries = torch.cumsum(weights / weights.sum(), dim=0)
+        type_ids = torch.bucketize(columns / generator.num_cols + 0.001, boundaries, right=True)
+    return type_ids == names.index("flat")
+
+
 class AmpVelocityCommand(UniformVelocityCommand):
     """Velocity command that aligns to the reference-motion state on episode reset.
 
@@ -22,7 +37,7 @@ class AmpVelocityCommand(UniformVelocityCommand):
     ``reset_from_ref``), which also gives it that frame's root velocity. This command reads the
     **same reference frame** (from the animation term) and sets the command to match it, so the
     robot starts from a self-consistent state instead of being handed a random — often opposing
-    — command. Mid-episode resamples keep the stock uniform-random behavior.
+    — command. Optional flat-ground drills start from rest and override the first two commands.
 
     Reset alignment (all taken from the reference frame, converted to the base frame):
         * ``vel_command_b[:, :2]`` <- reference linear velocity in the base frame.
@@ -30,7 +45,7 @@ class AmpVelocityCommand(UniformVelocityCommand):
           so the heading P-controller produces a yaw command following the reference turn trend,
           then settles smoothly. ``tau`` is :attr:`cfg.reset_heading_lookahead`; ``ref_wz_b`` is
           clipped to :attr:`cfg.ranges.ang_vel_z` to reject reference-data spikes.
-        * Reset envs are never flagged standing, so the aligned command is not zeroed out.
+        * Only moving resets use reference alignment.
 
     Note:
         The animation buffers are (re)fetched in ``ManagerBasedAnimationEnv._reset_idx`` *before*
@@ -45,41 +60,63 @@ class AmpVelocityCommand(UniformVelocityCommand):
 
     cfg: AmpVelocityCommandCfg
 
+    def __init__(self, cfg: AmpVelocityCommandCfg, env):
+        super().__init__(cfg, env)
+        self._resetting = False
+        self._stop_pending = torch.zeros_like(self.is_standing_env)
+        self.flat_envs = torch.zeros_like(self.is_standing_env)
+        if cfg.forward_stop_probability > 0.0:
+            self.flat_envs = _flat_tile_mask(env.scene.terrain)
+
+    def reset(self, env_ids=None):
+        # Isaac Lab versions differ in when they increment command_counter.
+        self._resetting = True
+        try:
+            return super().reset(env_ids)
+        finally:
+            self._resetting = False
+
     def _resample_command(self, env_ids: Sequence[int]):
-        # env_ids may be a slice (full reset), a python list, or a tensor. Normalize to a
-        # 1-D index tensor so boolean masking below works uniformly.
         if isinstance(env_ids, slice):
             env_ids = torch.arange(self.num_envs, device=self.device)[env_ids]
         else:
-            env_ids = torch.as_tensor(env_ids, device=self.device).flatten()
+            env_ids = torch.as_tensor(env_ids, dtype=torch.long, device=self.device).flatten()
         if env_ids.numel() == 0:
             return
 
-        # Distinguish an episode-reset resample from a mid-episode (timed) resample.
-        # CommandManager.reset() zeroes command_counter *before* calling _resample(), then
-        # increments it *after*; a mid-episode resample (from compute()) sees a counter >= 1.
-        # (episode_length_buf is NOT usable here: it is zeroed later in _reset_idx, after the
-        # command manager has already resampled.)
-        is_reset = self.command_counter[env_ids] == 0
-        reset_ids = env_ids[is_reset]
-        normal_ids = env_ids[~is_reset]
+        if not self._resetting:
+            super()._resample_command(env_ids)
+            if self.cfg.forward_stop_probability > 0.0:
+                stop_ids = env_ids[self._stop_pending[env_ids]]
+                self._stop_pending[stop_ids] = False
+                self.is_heading_env[stop_ids] = False
+                self.is_standing_env[stop_ids] = True
+                self.vel_command_b[stop_ids] = 0.0
+                self.time_left[stop_ids] = self.time_left[stop_ids].uniform_(*self.cfg.forward_stop_hold_time_range)
+            return
 
-        # mid-episode resample: stock random behavior
-        if normal_ids.numel() > 0:
-            super()._resample_command(normal_ids)
+        if self.cfg.forward_stop_probability > 0.0:
+            selected = self.flat_envs[env_ids] & (
+                torch.rand(len(env_ids), device=self.device) < self.cfg.forward_stop_probability
+            )
+            # Replace pending state even when an episode ended before the planned stop.
+            self._stop_pending[env_ids] = selected
+            walk_ids = env_ids[selected]
+            if walk_ids.numel() > 0:
+                self._reset_standing_envs_to_default(walk_ids)
+                self.is_standing_env[walk_ids] = False
+                self.vel_command_b[walk_ids, 0] = self.time_left[walk_ids].uniform_(*self.cfg.forward_stop_speed_range)
+                self.time_left[walk_ids] = self.time_left[walk_ids].uniform_(*self.cfg.forward_stop_walk_time_range)
+            env_ids = env_ids[~selected]
 
-        # reset resample: align to the reference-motion frame
-        if reset_ids.numel() > 0:
-            if self.cfg.reset_standing_from_default:
-                super()._resample_command(reset_ids)
-                standing_ids = reset_ids[self.is_standing_env[reset_ids]]
-                moving_ids = reset_ids[~self.is_standing_env[reset_ids]]
-                if standing_ids.numel() > 0:
-                    self._reset_standing_envs_to_default(standing_ids)
-                if moving_ids.numel() > 0:
-                    self._align_to_reference(moving_ids)
-            else:
-                self._align_to_reference(reset_ids)
+        if self.cfg.reset_standing_from_default and env_ids.numel() > 0:
+            super()._resample_command(env_ids)
+            standing = self.is_standing_env[env_ids]
+            if standing.any():
+                self._reset_standing_envs_to_default(env_ids[standing])
+            env_ids = env_ids[~standing]
+        if env_ids.numel() > 0:
+            self._align_to_reference(env_ids)
 
     def _reset_standing_envs_to_default(self, env_ids: torch.Tensor):
         robot: Articulation = self._env.scene[self.cfg.asset_name]

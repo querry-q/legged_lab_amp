@@ -29,3 +29,10 @@ class AmpVelocityCommandCfg(UniformVelocityCommandCfg):
 
     reset_standing_from_default: bool = False
     """If True, reset standing-command envs to the robot default state instead of a reference walking frame."""
+
+    forward_stop_probability: float = 0.0
+    """Fraction of flat-tile resets used for a standing start, forward walk and stop."""
+
+    forward_stop_speed_range: tuple[float, float] = (0.55, 0.9)
+    forward_stop_walk_time_range: tuple[float, float] = (1.8, 3.0)
+    forward_stop_hold_time_range: tuple[float, float] = (1.5, 2.5)

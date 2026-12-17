@@ -98,43 +98,29 @@ class G1AmpRewards:
         },
     )
     joint_deviation_arms = RewTerm(
-        func=mdp.joint_deviation_l1,
+        func=mdp.stand_still_joint_deviation_l1,
         weight=-0.05,
         params={
+            "command_name": "base_velocity",
             "asset_cfg": SceneEntityCfg(
                 "robot",
                 joint_names=[
                     ".*_shoulder_.*_joint",
                     ".*_elbow_joint",
-                    ".*_wrist_roll_joint",
-                    ".*_wrist_yaw_joint",
+                    ".*_wrist_.*_joint",
                 ],
             ),
         },
     )
-    joint_deviation_wrist_pitch = RewTerm(
-        func=mdp.joint_deviation_l1_tolerance,
-        weight=-0.05,
-        params={
-            "tolerance": 0.15,
-            "asset_cfg": SceneEntityCfg("robot", joint_names=".*_wrist_pitch_joint"),
-        },
-    )
     joint_deviation_waist = RewTerm(
-        func=mdp.joint_deviation_l1,
+        func=mdp.stand_still_joint_deviation_l1,
         weight=-0.1,
         params={
-            "asset_cfg": SceneEntityCfg("robot", joint_names=["waist_roll_joint", "waist_pitch_joint"]),
+            "command_name": "base_velocity",
+            "asset_cfg": SceneEntityCfg("robot", joint_names="waist_.*_joint"),
         },
     )
-    joint_deviation_waist_yaw = RewTerm(
-        func=mdp.joint_deviation_l1_tolerance,
-        weight=-0.1,
-        params={
-            "tolerance": 0.10,
-            "asset_cfg": SceneEntityCfg("robot", joint_names="waist_yaw_joint"),
-        },
-    )
+
     stand_still = RewTerm(
         func=mdp.stand_still,
         weight=-0.3,
@@ -577,18 +563,8 @@ class G1AmpRoughEnvCfg(LocomotionAmpEnvCfg):
         # relative to the terrain underneath it.
         self.terminations.base_height.params["sensor_cfg"] = SceneEntityCfg("height_scanner")
         self.rewards.base_height.params["sensor_cfg"] = SceneEntityCfg("height_scanner")
-        # Fall-recovery fallback: terminate on torso/pelvis contact (matches the official G1
-        # velocity rough config, which uses illegal_contact on torso_link). These links carry
-        # large collision meshes high on the body, so normal gait never touches them — only a
-        # real fall does. The "push-up pose" loophole (propping up on hands/forearms to keep the
-        # torso off the ground) is caught by the terrain-relative base_height term above, so
-        # wrist/elbow contact bodies are no longer terminated here — arm contact is instead
-        # discouraged softly via the ``undesired_arm_contacts`` reward penalty, which avoids the
-        # weird arm postures the policy learned to guarantee zero arm contact.
-        self.terminations.base_contact.params["sensor_cfg"].body_names = [
-            "torso_link",
-            "pelvis",
-        ]
+        # Mode 15 has no pelvis collider. Use torso contact and the terrain-relative base height above.
+        self.terminations.base_contact.params["sensor_cfg"].body_names = ["torso_link"]
 
 
 @configclass
