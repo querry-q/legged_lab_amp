@@ -1,4 +1,5 @@
 import copy
+import math
 
 from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.managers import SceneEntityCfg
@@ -90,6 +91,25 @@ def _configure_flat(cfg: G1AmpRoughEnvCfg) -> None:
     cfg.curriculum.volume_points_penetration_knee_weight = None
 
     cfg.rewards.lin_vel_z_l2.weight = -0.2
+    # Keep the broad tilt penalty and add a small bonus for near-vertical torso alignment.
+    cfg.rewards.torso_imu_upright = RewTerm(
+        func=mdp.torso_imu_upright,
+        weight=0.2,
+        params={"asset_cfg": SceneEntityCfg("robot", body_names="torso_link"), "std": math.radians(6.0)},
+    )
+    # Cover all physics steps between actions. A single touchdown must not hide a short hop.
+    cfg.scene.contact_forces.history_length = cfg.decimation
+    cfg.rewards.fly.func = mdp.airborne_fraction
+    cfg.rewards.fly.weight = -2.0
+    cfg.rewards.feet_air_time = RewTerm(
+        func=mdp.walking_single_support,
+        weight=0.75,
+        params={
+            "command_name": "base_velocity",
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_ankle_roll_link"),
+            "threshold": 0.4,
+        },
+    )
     cfg.rewards.joint_deviation_ankles = RewTerm(
         func=mdp.stand_still_joint_deviation_l1,
         weight=-0.2,

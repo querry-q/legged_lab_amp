@@ -110,6 +110,28 @@ def fly(env: ManagerBasedRLEnv, threshold: float, sensor_cfg: SceneEntityCfg) ->
     return (~torch.any(is_contact, dim=-1)).float()
 
 
+def airborne_fraction(env: ManagerBasedRLEnv, threshold: float, sensor_cfg: SceneEntityCfg) -> torch.Tensor:
+    """Count unsupported physics samples even when a foot touched down in the same control step."""
+    forces = env.scene.sensors[sensor_cfg.name].data.net_forces_w_history[:, :, sensor_cfg.body_ids, :]
+    supported = (forces.norm(dim=-1) > threshold).any(dim=-1)
+    return (~supported).float().mean(dim=1)
+
+
+def walking_single_support(
+    env: ManagerBasedRLEnv, command_name: str, sensor_cfg: SceneEntityCfg, threshold: float
+) -> torch.Tensor:
+    """Reward a sustained swing with the other foot planted, tapering off for a prolonged stance."""
+    data = env.scene.sensors[sensor_cfg.name].data
+    air = data.current_air_time[:, sensor_cfg.body_ids]
+    contact = data.current_contact_time[:, sensor_cfg.body_ids]
+    single = (contact > 0.0).sum(dim=1) == 1
+    duration = torch.minimum(air.amax(dim=1), contact.amax(dim=1))
+    # A stationary one-legged balance or repeated tapping with the same foot should not keep earning reward.
+    taper = (2.0 - contact.amax(dim=1) / threshold).clamp(0.0, 1.0)
+    moving = torch.linalg.vector_norm(env.command_manager.get_command(command_name)[:, :2], dim=1) > 0.1
+    return duration.clamp(max=threshold) * taper * (single & moving)
+
+
 def _command_active(env: ManagerBasedRLEnv, command_name: str, threshold: float) -> torch.Tensor:
     command = env.command_manager.get_command(command_name)
     return (torch.norm(command[:, :2], dim=1) + torch.abs(command[:, 2])) > threshold
@@ -273,15 +295,26 @@ def foot_roll_penalty(
     return penalty
 
 
+def _link_gravity(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:
+    """Return normalized gravity in the selected link's local frame."""
+    data = env.scene[asset_cfg.name].data
+    link_quat = data.body_quat_w[:, asset_cfg.body_ids[0], :]
+    gravity = data.GRAVITY_VEC_W
+    return math_utils.quat_apply(math_utils.quat_conjugate(link_quat), getattr(gravity, "torch", gravity))
+
+
 def link_orientation(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")) -> torch.Tensor:
     """Penalize non-flat link orientation using L2 squared kernel."""
-    # extract the used quantities (to enable type-hinting)
-    asset: RigidObject = env.scene[asset_cfg.name]
-    link_quat = asset.data.body_quat_w[:, asset_cfg.body_ids[0], :]
-    gravity_vec_w = asset.data.GRAVITY_VEC_W.torch
-    link_projected_gravity = math_utils.quat_apply_inverse(link_quat, gravity_vec_w)
+    return _link_gravity(env, asset_cfg)[:, :2].square().sum(dim=1)
 
-    return torch.sum(torch.square(link_projected_gravity[:, :2]), dim=1)
+
+def torso_imu_upright(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, std: float) -> torch.Tensor:
+    """Reward an upward IMU Z axis independently of heading. The angular width is in radians."""
+    if std <= 0.0:
+        raise ValueError("Torso upright reward requires a positive angular width.")
+    # The Mode 15 IMU is aligned with torso_link. Near vertical, 1 - cos(tilt) is approximately tilt² / 2.
+    cos_tilt = (-_link_gravity(env, asset_cfg)[:, 2]).clamp(-1.0, 1.0)
+    return torch.exp((cos_tilt - 1.0) / std**2)
 
 
 def base_height_l2(

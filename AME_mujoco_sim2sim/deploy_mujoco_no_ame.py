@@ -512,8 +512,27 @@ def _run_gamepad(
         lateral = _deadzone(-float(joystick.get_axis(0)), deadzone)
         yaw_rate = _deadzone(-float(joystick.get_axis(3)), deadzone)
         with command_lock:
-            command[:] = np.asarray([forward, lateral, yaw_rate], dtype=np.float32) * gains
+            # The Flat command sampler has a smaller reverse range than its forward range.
+            command[:] = np.clip(
+                np.asarray([forward, lateral, yaw_rate], dtype=np.float32) * gains,
+                (-0.6, -0.5, -1.5),
+                (1.0, 0.5, 1.5),
+            )
         time.sleep(0.01)
+
+
+def load_scene(xml_path: Path, terrain: str) -> mujoco.MjModel:
+    """Keep the shared Mode 15 robot but omit the stair course for flat-policy evaluation."""
+    if terrain == "xml":
+        return mujoco.MjModel.from_xml_path(str(xml_path))
+    spec = mujoco.MjSpec.from_file(str(xml_path))
+    for geom in list(spec.worldbody.geoms):
+        if geom.name.startswith(("step1_", "step2_", "platform_")) or geom.name == "top_flat":
+            if hasattr(spec, "delete"):
+                spec.delete(geom)
+            else:
+                geom.delete()
+    return spec.compile()
 
 
 def parse_args() -> argparse.Namespace:
@@ -526,6 +545,7 @@ def parse_args() -> argparse.Namespace:
         help="Exported TorchScript policy.pt or an RSL-RL training checkpoint such as model_*.pt.",
     )
     parser.add_argument("--config", default="g1_29dof.yaml", help="Deployment YAML path.")
+    parser.add_argument("--terrain", choices=("flat", "xml"), default="flat", help="Use xml to include the stairs.")
     parser.add_argument("--device", default=None, help="Torch device. Defaults to cuda:0 when available.")
     parser.add_argument("--duration", type=float, default=None, help="Override simulation duration in seconds.")
     parser.add_argument(
@@ -576,7 +596,7 @@ def main() -> None:
     damping = _as_float_array(config["damping"], num_actions, "damping")
     effort_limits = _as_float_array(config["effort_limits"], num_actions, "effort_limits")
 
-    model = mujoco.MjModel.from_xml_path(str(xml_path))
+    model = load_scene(xml_path, args.terrain)
     data = mujoco.MjData(model)
     model.opt.timestep = sim_dt
     joint_map = JointMap(model, joint_names)
@@ -603,6 +623,8 @@ def main() -> None:
     observation_builder = PolicyObservation(history_length)
 
     command = np.asarray(args.command if args.command is not None else config["command"], dtype=np.float32)
+    if args.gamepad:
+        command.fill(0.0)
     gamepad_gains = _as_float_array(config["gamepad_command_gains"], 3, "gamepad_command_gains")
     command_lock = threading.Lock()
     running = [True]
@@ -640,6 +662,7 @@ def main() -> None:
     print("=" * 72)
     print("LeggedLab G1 AMP Flat -> MuJoCo sim2sim")
     print(f"  XML:             {xml_path}")
+    print(f"  Terrain:         {args.terrain}")
     print(f"  Policy:          {policy_path}")
     print(f"  Torch device:    {device}")
     print(f"  Control rate:    {1.0 / control_dt:.1f} Hz ({control_decimation} x {sim_dt:g} s)")

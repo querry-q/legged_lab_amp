@@ -1,6 +1,7 @@
 """Exercise AMP command transitions with Isaac Lab's actual command timer."""
 
 import importlib.util
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -31,6 +32,27 @@ rewards = _load(MDP / "rewards.py")
 
 class _Scene(dict):
     pass
+
+
+class TestTorsoUpright(unittest.TestCase):
+    def test_torso_tilt_is_independent_of_heading_and_pelvis(self):
+        angles = torch.deg2rad(torch.tensor([0.0, 6.0, -6.0, 12.0, 0.0, 180.0, 0.0]))
+        roll = torch.zeros_like(angles)
+        roll[6] = math.radians(6.0)
+        yaw = torch.zeros_like(angles)
+        yaw[4] = math.pi / 2
+        torso = rewards.math_utils.quat_from_euler_xyz(roll, angles, yaw)
+        pelvis = torso[3].expand_as(torso)
+        data = SimpleNamespace(
+            body_quat_w=torch.stack((pelvis, torso), dim=1),
+            GRAVITY_VEC_W=torch.tensor([[0.0, 0.0, -1.0]]).repeat(len(angles), 1),
+        )
+        env = SimpleNamespace(scene={"robot": SimpleNamespace(data=data)})
+        asset = SimpleNamespace(name="robot", body_ids=[1])
+        score = rewards.torso_imu_upright(env, asset, math.radians(6.0))
+        expected = torch.tensor([1.0, 0.607, 0.607, 0.136, 1.0, 0.0, 0.607])
+        torch.testing.assert_close(score, expected, atol=0.001, rtol=0.0)
+        torch.testing.assert_close(rewards.link_orientation(env, asset), 1 - (roll.cos() * angles.cos()).square())
 
 
 class TestForwardStop(unittest.TestCase):
@@ -131,3 +153,27 @@ class TestForwardStop(unittest.TestCase):
         torch.testing.assert_close(posture[:4], ankle[:4])
         self.assertEqual(ankle[19], 0.0)
         self.assertEqual(posture[19], 2.0)
+
+    def test_hops_and_single_support(self):
+        sensor = SimpleNamespace(name="feet", body_ids=[0, 1])
+        forces = torch.zeros(20, 4, 2, 3)
+        forces[0, 0, :, 2] = 40  # Both feet touched down in only one of four physics steps.
+        forces[1, :, 0, 2] = 40
+        forces[1, 2:, 0, 2] = 0
+        forces[1, 2:, 1, 2] = 40
+        air = torch.zeros(20, 2)
+        contact = torch.zeros_like(air)
+        air[:5, 1] = 0.2
+        contact[:5, 0] = 0.25
+        contact[1, 1] = 0.1
+        air[1, 1] = 0
+        contact[2, 0] = 0.9
+        contact[3, 0] = 0
+        air[3, 0] = 0.2
+        self.term.vel_command_b[:4, 0] = 0.6
+        data = SimpleNamespace(net_forces_w_history=forces, current_air_time=air, current_contact_time=contact)
+        self.env.scene.sensors = {"feet": SimpleNamespace(data=data)}
+        flight = rewards.airborne_fraction(self.env, 1.0, sensor)
+        torch.testing.assert_close(flight[:3], torch.tensor([0.75, 0.0, 1.0]))
+        support = rewards.walking_single_support(self.env, "base_velocity", sensor, 0.4)
+        torch.testing.assert_close(support[:5], torch.tensor([0.2, 0.0, 0.0, 0.0, 0.0]))
