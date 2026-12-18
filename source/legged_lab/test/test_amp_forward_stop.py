@@ -69,6 +69,9 @@ class TestForwardStop(unittest.TestCase):
             root_lin_vel_b=torch.zeros(count, 3),
             root_ang_vel_b=torch.zeros(count, 3),
         )
+        # Isaac Lab 3 reads these buffers through their torch views.
+        for buffer in (robot.data.root_lin_vel_b, robot.data.root_ang_vel_b, robot.data.heading_w):
+            buffer.torch = buffer.view_as(buffer)
         scene = _Scene(robot=robot)
         scene.env_origins = torch.zeros(count, 3)
         generator = SimpleNamespace(
@@ -83,7 +86,7 @@ class TestForwardStop(unittest.TestCase):
         scene.terrain = SimpleNamespace(
             cfg=SimpleNamespace(terrain_generator=generator), terrain_types=torch.arange(count)
         )
-        self.env = SimpleNamespace(scene=scene, device="cpu", num_envs=count, step_dt=0.02)
+        self.env = SimpleNamespace(scene=scene, device="cpu", num_envs=count, step_dt=0.02, sim=Mock(), extras={})
         cfg = configs.AmpVelocityCommandCfg(
             asset_name="robot",
             heading_command=True,
@@ -176,4 +179,34 @@ class TestForwardStop(unittest.TestCase):
         flight = rewards.airborne_fraction(self.env, 1.0, sensor)
         torch.testing.assert_close(flight[:3], torch.tensor([0.75, 0.0, 1.0]))
         support = rewards.walking_single_support(self.env, "base_velocity", sensor, 0.4)
-        torch.testing.assert_close(support[:5], torch.tensor([0.2, 0.0, 0.0, 0.0, 0.0]))
+        torch.testing.assert_close(support[:5], torch.tensor([0.2, 0.0, 0.2, 0.0, 0.0]))
+
+    def test_walking_rewards(self):
+        sensor = SimpleNamespace(name="feet", body_ids=[0, 1])
+        asset = SimpleNamespace(name="robot", body_ids=[0, 1])
+        self.env.episode_length_buf = torch.full((20,), 10)
+        self.term.vel_command_b[:] = 0.0
+        self.term.vel_command_b[:5, 0] = 0.6
+        data = SimpleNamespace(
+            current_contact_time=torch.tensor([[2.0, 0.0]]).repeat(20, 1),
+            current_air_time=torch.tensor([[0.0, 0.2]]).repeat(20, 1),
+            last_air_time=torch.full((20, 2), 0.2),
+        )
+        self.env.scene.sensors = {"feet": SimpleNamespace(data=data)}
+        pos = torch.zeros(20, 2, 3)
+        pos[:, 1, 2] = 0.075
+        self.env.scene["robot"].data.body_pos_w = pos
+        data.current_air_time[1, 1] = 0.9
+        args = (self.env, "base_velocity", sensor)
+        self.assertEqual(rewards.walking_support_bonus(*args).sum(), 4)
+        self.assertEqual(rewards.walking_clearance(*args, asset).sum(), 4)
+        self.assertEqual(rewards.walking_single_support(*args, 0.4)[1], 0)
+        data.current_contact_time[:] = torch.tensor([0.2, 0.01])
+        self.assertEqual(rewards.walking_alternation(*args).sum(), 0)
+        self.assertEqual(rewards.walking_alternation(*args).sum(), 0)
+        data.current_contact_time[:] = torch.tensor([0.01, 0.2])
+        self.env.episode_length_buf[1] = 1
+        data.current_contact_time[2] = 0.01
+        data.last_air_time[3, 0] = 0.02
+        self.term.vel_command_b[4, 0] = 0.0
+        self.assertEqual(rewards.walking_alternation(*args).sum(), 1)

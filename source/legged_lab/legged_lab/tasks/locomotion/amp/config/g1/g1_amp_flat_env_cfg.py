@@ -90,24 +90,38 @@ def _configure_flat(cfg: G1AmpRoughEnvCfg) -> None:
     cfg.curriculum.volume_points_penetration_feet_weight = None
     cfg.curriculum.volume_points_penetration_knee_weight = None
 
+    cfg.rewards.track_lin_vel_xy_exp.weight = 2.0
+    cfg.rewards.track_ang_vel_z_exp.weight = 1.0
     cfg.rewards.lin_vel_z_l2.weight = -0.2
     # Keep the broad tilt penalty and add a small bonus for near-vertical torso alignment.
     cfg.rewards.torso_imu_upright = RewTerm(
         func=mdp.torso_imu_upright,
-        weight=0.2,
+        weight=0.1,
         params={"asset_cfg": SceneEntityCfg("robot", body_names="torso_link"), "std": math.radians(6.0)},
     )
     # Cover all physics steps between actions. A single touchdown must not hide a short hop.
     cfg.scene.contact_forces.history_length = cfg.decimation
     cfg.rewards.fly.func = mdp.airborne_fraction
     cfg.rewards.fly.weight = -2.0
+    feet = {
+        "command_name": "base_velocity",
+        "sensor_cfg": SceneEntityCfg(
+            "contact_forces", body_names=["left_ankle_roll_link", "right_ankle_roll_link"], preserve_order=True
+        ),
+    }
     cfg.rewards.feet_air_time = RewTerm(
-        func=mdp.walking_single_support,
-        weight=0.75,
+        func=mdp.walking_single_support, weight=1.5, params={**copy.deepcopy(feet), "threshold": 0.4}
+    )
+    cfg.rewards.single_support = RewTerm(func=mdp.walking_support_bonus, weight=0.5, params=copy.deepcopy(feet))
+    cfg.rewards.feet_alternation = RewTerm(func=mdp.walking_alternation, weight=1.0, params=copy.deepcopy(feet))
+    cfg.rewards.feet_clearance = RewTerm(
+        func=mdp.walking_clearance,
+        weight=0.3,
         params={
-            "command_name": "base_velocity",
-            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_ankle_roll_link"),
-            "threshold": 0.4,
+            **feet,
+            "asset_cfg": SceneEntityCfg(
+                "robot", body_names=["left_ankle_roll_link", "right_ankle_roll_link"], preserve_order=True
+            ),
         },
     )
     cfg.rewards.joint_deviation_ankles = RewTerm(

@@ -117,19 +117,56 @@ def airborne_fraction(env: ManagerBasedRLEnv, threshold: float, sensor_cfg: Scen
     return (~supported).float().mean(dim=1)
 
 
+def _walking_swing(env, command_name, sensor_cfg):
+    data = env.scene.sensors[sensor_cfg.name].data
+    air = data.current_air_time[:, sensor_cfg.body_ids]
+    contact = data.current_contact_time[:, sensor_cfg.body_ids] > 0.0
+    moving = torch.linalg.vector_norm(env.command_manager.get_command(command_name)[:, :2], dim=1) > 0.1
+    return air.amax(dim=1), (contact.sum(dim=1) == 1) & moving
+
+
 def walking_single_support(
     env: ManagerBasedRLEnv, command_name: str, sensor_cfg: SceneEntityCfg, threshold: float
 ) -> torch.Tensor:
-    """Reward a sustained swing with the other foot planted, tapering off for a prolonged stance."""
+    """Time the swing itself so a long preceding stand does not suppress the first step."""
+    swing, active = _walking_swing(env, command_name, sensor_cfg)
+    taper = (2.0 - swing / threshold).clamp(0.0, 1.0)
+    return swing.clamp(max=threshold) * taper * active
+
+
+def walking_support_bonus(env: ManagerBasedRLEnv, command_name: str, sensor_cfg: SceneEntityCfg) -> torch.Tensor:
+    """Encourage short single support phases while rejecting contact chatter and prolonged balance."""
+    swing, active = _walking_swing(env, command_name, sensor_cfg)
+    return (active & (swing >= 0.04) & (swing <= 0.4)).float()
+
+
+def walking_clearance(
+    env: ManagerBasedRLEnv, command_name: str, sensor_cfg: SceneEntityCfg, asset_cfg: SceneEntityCfg
+) -> torch.Tensor:
+    """Use ankle height relative to the supporting ankle as a local clearance estimate."""
+    swing, active = _walking_swing(env, command_name, sensor_cfg)
+    heights = env.scene[asset_cfg.name].data.body_pos_w[:, asset_cfg.body_ids, 2]
+    air = env.scene.sensors[sensor_cfg.name].data.current_air_time[:, sensor_cfg.body_ids]
+    delta = (heights[:, 0] - heights[:, 1]) * torch.sign(air[:, 0] - air[:, 1])
+    return torch.exp(-torch.square((delta - 0.075) / 0.035)) * active * (swing <= 0.4)
+
+
+def walking_alternation(env: ManagerBasedRLEnv, command_name: str, sensor_cfg: SceneEntityCfg) -> torch.Tensor:
+    """Count alternating landings after a real swing, excluding short taps and simultaneous landings."""
     data = env.scene.sensors[sensor_cfg.name].data
-    air = data.current_air_time[:, sensor_cfg.body_ids]
     contact = data.current_contact_time[:, sensor_cfg.body_ids]
-    single = (contact > 0.0).sum(dim=1) == 1
-    duration = torch.minimum(air.amax(dim=1), contact.amax(dim=1))
-    # A stationary one-legged balance or repeated tapping with the same foot should not keep earning reward.
-    taper = (2.0 - contact.amax(dim=1) / threshold).clamp(0.0, 1.0)
+    air = data.last_air_time[:, sensor_cfg.body_ids]
+    landed = (contact > 0.0) & (contact < env.step_dt + 1.0e-8)
     moving = torch.linalg.vector_norm(env.command_manager.get_command(command_name)[:, :2], dim=1) > 0.1
-    return duration.clamp(max=threshold) * taper * (single & moving)
+    valid = landed.sum(dim=1) == 1
+    valid &= (landed & (air >= 0.1) & (air <= 0.6)).any(dim=1) & moving
+    side = landed[:, 0].int() - landed[:, 1].int()
+    previous = getattr(env, "_amp_last_landing", None)
+    if previous is None:
+        previous = torch.zeros_like(side)
+    previous = torch.where(moving & (env.episode_length_buf > 1), previous, 0)
+    env._amp_last_landing = torch.where(valid, side, previous)
+    return (valid & (previous * side == -1)).float()
 
 
 def _command_active(env: ManagerBasedRLEnv, command_name: str, threshold: float) -> torch.Tensor:
