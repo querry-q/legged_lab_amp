@@ -122,6 +122,10 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         # handle deprecated configurations across rsl-rl version boundaries
         agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, installed_version)
 
+        velocity = getattr(getattr(env_cfg, "commands", None), "base_velocity", None)
+        if getattr(velocity, "forward_stop_start_iteration", 0) > 0:
+            velocity.steps_per_iteration = agent_cfg.num_steps_per_env
+
         # set the environment seed
         env_cfg.seed = agent_cfg.seed
         if not args_cli.distributed:

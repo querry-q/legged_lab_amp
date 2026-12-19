@@ -87,6 +87,7 @@ class TestForwardStop(unittest.TestCase):
             cfg=SimpleNamespace(terrain_generator=generator), terrain_types=torch.arange(count)
         )
         self.env = SimpleNamespace(scene=scene, device="cpu", num_envs=count, step_dt=0.02, sim=Mock(), extras={})
+        self.env.common_step_counter = 0
         cfg = configs.AmpVelocityCommandCfg(
             asset_name="robot",
             heading_command=True,
@@ -104,6 +105,28 @@ class TestForwardStop(unittest.TestCase):
         self.env.command_manager = SimpleNamespace(
             get_term=lambda _: self.term, get_command=lambda _: self.term.command
         )
+
+    def test_delayed_curriculum_starts_walking_immediately_on_reset(self):
+        term = self.term
+        term.cfg.forward_stop_start_iteration = 3000
+        self.env.common_step_counter = 71999
+        term.reset(torch.arange(20))
+        self.assertFalse(term._stop_pending.any())
+        term.robot.write_joint_state_to_sim.assert_not_called()
+        self.env.common_step_counter = 72000
+        term.reset(torch.arange(20))
+        self.assertTrue(term._stop_pending[:16].all())
+        self.assertFalse(term._stop_pending[16:].any())
+        self.assertFalse(term.is_standing_env[:16].any())
+        self.assertTrue(((term.command[:16, 0] >= 0.55) & (term.command[:16, 0] <= 0.9)).all())
+        self.assertTrue((term.command[:16, 1:] == 0).all())
+        self.assertTrue(((term.time_left[:16] >= 1.8) & (term.time_left[:16] <= 3.0)).all())
+        term.compute(3.01)
+        self.assertTrue((term.command[:16] == 0).all())
+        self.assertTrue(((term.time_left[:16] >= 1.5) & (term.time_left[:16] <= 2.5)).all())
+        term.compute(2.51)
+        self.assertTrue((term.command[:16, 0] == 0.3).all())
+        self.assertEqual(term.robot.write_joint_state_to_sim.call_count, 1)
 
     def test_walk_hold_and_resume(self):
         term = self.term

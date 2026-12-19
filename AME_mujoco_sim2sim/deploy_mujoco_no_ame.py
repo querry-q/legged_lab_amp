@@ -521,8 +521,50 @@ def _run_gamepad(
         time.sleep(0.01)
 
 
+def _add_mixed_course(spec: mujoco.MjSpec) -> None:
+    """Add two uneven paving sections and two hills above the original flat floor."""
+    rng = np.random.default_rng(23200)
+    for section, (start, rows, amplitude) in enumerate([(1.5, 8, 0.018), (11.5, 12, 0.035)]):
+        for row in range(rows):
+            for col in range(24):
+                # Keep the first and last rows low to ease the transition to the plane.
+                height = rng.uniform(0.003, amplitude)
+                if row in (0, rows - 1):
+                    height *= 0.5
+                spec.worldbody.add_geom(
+                    name=f"paving_{section}_{row}_{col}",
+                    type=mujoco.mjtGeom.mjGEOM_BOX,
+                    pos=[start + (row + 0.5) * 0.25, (col - 11.5) * 0.25, (height - 0.02) / 2],
+                    size=[0.125, 0.125, (height + 0.02) / 2],
+                    rgba=[0.38 + height * 5, 0.36 + height * 5, 0.31 + height * 5, 1],
+                )
+
+    for index, (start, grade) in enumerate([(4.0, 0.10), (15.0, 0.18)]):
+        # Align the top corners of both ramps exactly with the floor and the plateau.
+        rise = 3.0 * grade
+        for direction in (1, -1):
+            angle = -direction * np.arctan(grade)
+            half_depth = (rise + 0.02) / (2 * np.cos(angle))
+            center = start + (1.5 if direction == 1 else 5.5)
+            spec.worldbody.add_geom(
+                name=f"ramp_{index}_{direction}",
+                type=mujoco.mjtGeom.mjGEOM_BOX,
+                pos=[center - half_depth * np.sin(angle), 0, rise / 2 - half_depth * np.cos(angle)],
+                quat=[np.cos(angle / 2), 0, np.sin(angle / 2), 0],
+                size=[np.hypot(3.0, rise) / 2, 3.0, half_depth],
+                rgba=[0.26, 0.46, 0.40, 1] if direction == 1 else [0.30, 0.43, 0.58, 1],
+            )
+        spec.worldbody.add_geom(
+            name=f"crest_{index}",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=[start + 3.5, 0, rise / 2],
+            size=[0.5, 3.0, rise / 2],
+            rgba=[0.56, 0.52, 0.38, 1],
+        )
+
+
 def load_scene(xml_path: Path, terrain: str) -> mujoco.MjModel:
-    """Keep the shared Mode 15 robot but omit the stair course for flat-policy evaluation."""
+    """Keep the shared Mode 15 robot and select the requested ground geometry."""
     if terrain == "xml":
         return mujoco.MjModel.from_xml_path(str(xml_path))
     spec = mujoco.MjSpec.from_file(str(xml_path))
@@ -532,6 +574,8 @@ def load_scene(xml_path: Path, terrain: str) -> mujoco.MjModel:
                 spec.delete(geom)
             else:
                 geom.delete()
+    if terrain == "mixed":
+        _add_mixed_course(spec)
     return spec.compile()
 
 
@@ -545,7 +589,12 @@ def parse_args() -> argparse.Namespace:
         help="Exported TorchScript policy.pt or an RSL-RL training checkpoint such as model_*.pt.",
     )
     parser.add_argument("--config", default="g1_29dof.yaml", help="Deployment YAML path.")
-    parser.add_argument("--terrain", choices=("flat", "xml"), default="flat", help="Use xml to include the stairs.")
+    parser.add_argument(
+        "--terrain",
+        choices=("flat", "mixed", "xml"),
+        default="flat",
+        help="Use mixed for rough ground and hills, or xml for the original stairs.",
+    )
     parser.add_argument("--device", default=None, help="Torch device. Defaults to cuda:0 when available.")
     parser.add_argument("--duration", type=float, default=None, help="Override simulation duration in seconds.")
     parser.add_argument(
@@ -663,6 +712,8 @@ def main() -> None:
     print("LeggedLab G1 AMP Flat -> MuJoCo sim2sim")
     print(f"  XML:             {xml_path}")
     print(f"  Terrain:         {args.terrain}")
+    if args.terrain == "mixed":
+        print("  Course (+X):     rough 1.5-3.5 m, 10% hill 4-11 m, rough 11.5-14.5 m, 18% hill 15-22 m")
     print(f"  Policy:          {policy_path}")
     print(f"  Torch device:    {device}")
     print(f"  Control rate:    {1.0 / control_dt:.1f} Hz ({control_decimation} x {sim_dt:g} s)")
@@ -766,6 +817,13 @@ def main() -> None:
                         time.sleep(control_dt - elapsed)
         else:
             with mujoco.viewer.launch_passive(model, data, show_left_ui=True, show_right_ui=True) as viewer:
+                if args.terrain == "mixed":
+                    with viewer.lock():
+                        viewer.cam.type = mujoco.mjtCamera.mjCAMERA_TRACKING
+                        viewer.cam.trackbodyid = pelvis_id
+                        viewer.cam.distance = 3.6
+                        viewer.cam.azimuth = 35.0
+                        viewer.cam.elevation = -18.0
                 while viewer.is_running() and data.time < sim_duration:
                     iteration_start = time.perf_counter()
                     run_iteration(viewer)

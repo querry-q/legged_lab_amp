@@ -90,10 +90,16 @@ def _configure_flat(cfg: G1AmpRoughEnvCfg) -> None:
     cfg.curriculum.volume_points_penetration_feet_weight = None
     cfg.curriculum.volume_points_penetration_knee_weight = None
 
-    cfg.rewards.track_lin_vel_xy_exp.weight = 2.0
+    cfg.rewards.track_lin_vel_xy_exp.weight = 1.5
     cfg.rewards.track_ang_vel_z_exp.weight = 1.0
     cfg.rewards.lin_vel_z_l2.weight = -0.2
-    # Keep the broad tilt penalty and add a small bonus for near-vertical torso alignment.
+    # Allow lateral weight transfer and hip rotation while walking.
+    cfg.rewards.joint_deviation_hip.func = mdp.stand_still_joint_deviation_l1
+    cfg.rewards.joint_deviation_hip.params["command_name"] = "base_velocity"
+    cfg.rewards.flat_orientation_l2.weight = -1.0
+    cfg.rewards.base_height.weight = -3.0
+    # This inherited term targets torso_link. Keep only the IMU bonus for the torso.
+    cfg.rewards.pelvis_orientation_l2 = None
     cfg.rewards.torso_imu_upright = RewTerm(
         func=mdp.torso_imu_upright,
         weight=0.1,
@@ -116,7 +122,7 @@ def _configure_flat(cfg: G1AmpRoughEnvCfg) -> None:
     cfg.rewards.feet_alternation = RewTerm(func=mdp.walking_alternation, weight=1.0, params=copy.deepcopy(feet))
     cfg.rewards.feet_clearance = RewTerm(
         func=mdp.walking_clearance,
-        weight=0.3,
+        weight=0.5,
         params={
             **feet,
             "asset_cfg": SceneEntityCfg(
@@ -143,6 +149,7 @@ class G1AmpFlatEnvCfg(G1AmpRoughEnvCfg):
         super().__post_init__()
         _configure_flat(self)
         self.commands.base_velocity.forward_stop_probability = 0.35
+        self.commands.base_velocity.forward_stop_start_iteration = 3000
         settling_speed = 0.20
         self.rewards.stand_still.params["flat_settling_speed"] = settling_speed
         self.rewards.settled_ankle_pitch = RewTerm(

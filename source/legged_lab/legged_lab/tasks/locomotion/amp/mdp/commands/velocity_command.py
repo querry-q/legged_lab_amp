@@ -95,7 +95,8 @@ class AmpVelocityCommand(UniformVelocityCommand):
                 self.time_left[stop_ids] = self.time_left[stop_ids].uniform_(*self.cfg.forward_stop_hold_time_range)
             return
 
-        if self.cfg.forward_stop_probability > 0.0:
+        start_step = self.cfg.forward_stop_start_iteration * self.cfg.steps_per_iteration
+        if self.cfg.forward_stop_probability > 0.0 and self._env.common_step_counter >= start_step:
             selected = self.flat_envs[env_ids] & (
                 torch.rand(len(env_ids), device=self.device) < self.cfg.forward_stop_probability
             )
